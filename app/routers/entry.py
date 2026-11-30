@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from .. import models
 from ..database import get_db
 from ..deps import require_permission
-from ..schemas import DataCenterIn, DriveIn, DriveUpdate, ReadingIn
+from ..schemas import DataCenterIn, DriveIn, DriveUpdate, ReadingIn, DeploymentIn
 from ..utils import drive_status
 
 router = APIRouter(prefix="/api", tags=["data-entry"])
@@ -45,7 +45,7 @@ def create_drive(body: DriveIn, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail=f"Data centre {body.dc} not found")
     drive = models.HardDrive(
         data_center_id=dc.data_center_id, serial_number=serial, model=model,
-        capacity=body.capacityTb, status="Healthy",
+        capacity=body.capacityTb, status="Healthy", deployment_status=body.deploymentStatus,
     )
     try:
         db.add(drive)
@@ -57,7 +57,7 @@ def create_drive(body: DriveIn, db: Session = Depends(get_db)):
             raise HTTPException(status_code=409, detail=f"Drive {serial} already exists")
         raise HTTPException(status_code=409, detail="Drive registration conflicts with existing data")
     return {"serial": drive.serial_number, "model": drive.model, "capacityTb": drive.capacity,
-            "status": drive_status(drive.status), "dc": dc.name}
+            "status": drive_status(drive.status), "dc": dc.name, "deploymentStatus": drive.deployment_status}
 
 
 @router.post("/drives/{serial}/readings", status_code=201, dependencies=[Depends(require_permission("write"))])
@@ -105,7 +105,7 @@ def update_drive(serial: str, body: DriveUpdate, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(drive)
     return {"serial": drive.serial_number, "model": drive.model, "capacityTb": drive.capacity,
-            "status": drive_status(drive.status), "dc": dc.name}
+            "status": drive_status(drive.status), "dc": dc.name, "deploymentStatus": drive.deployment_status}
 
 
 @router.delete("/drives/{serial}", dependencies=[Depends(require_permission("manage"))])
@@ -129,3 +129,15 @@ def delete_drive(serial: str, db: Session = Depends(get_db)):
     db.delete(drive)
     db.commit()
     return {"deleted": serial}
+
+
+@router.patch("/drives/{serial}/deployment", dependencies=[Depends(require_permission("manage"))])
+def update_deployment(serial: str, body: DeploymentIn, db: Session = Depends(get_db)):
+    drive = db.query(models.HardDrive).filter_by(serial_number=serial).populate_existing().with_for_update().first()
+    if drive is None:
+        raise HTTPException(404, "Drive not found")
+    if drive.deployment_status == "retired":
+        raise HTTPException(409, "Retired drives cannot be returned to service through this endpoint")
+    drive.deployment_status = body.deploymentStatus
+    db.commit()
+    return {"serial": serial, "deploymentStatus": drive.deployment_status}
