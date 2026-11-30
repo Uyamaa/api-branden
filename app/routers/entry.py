@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
 
 from .. import models
 from ..database import get_db
@@ -31,22 +32,30 @@ def create_data_centre(body: DataCenterIn, db: Session = Depends(get_db)):
     return {"id": dc.data_center_id, "name": dc.name, "location": dc.location}
 
 
-@router.post("/drives", status_code=201, dependencies=[Depends(require_permission("write"))])
+@router.post("/drives", status_code=201, dependencies=[Depends(require_permission("manage"))])
 def create_drive(body: DriveIn, db: Session = Depends(get_db)):
-    """Register a new drive."""
-    serial = body.serial.strip()
-    if db.query(models.HardDrive).filter(models.HardDrive.serial_number == serial).first():
+    """Register a drive manually (administrators only)."""
+    serial, model = body.serial.strip(), body.model.strip()
+    if not serial or not model:
+        raise HTTPException(status_code=422, detail="Serial number and model are required")
+    if db.query(models.HardDrive).filter_by(serial_number=serial).first():
         raise HTTPException(status_code=409, detail=f"Drive {serial} already exists")
-    dc = db.query(models.DataCenter).filter(models.DataCenter.name == body.dc).first()
+    dc = db.query(models.DataCenter).filter_by(name=body.dc.strip()).first()
     if dc is None:
         raise HTTPException(status_code=404, detail=f"Data centre {body.dc} not found")
     drive = models.HardDrive(
-        data_center_id=dc.data_center_id, serial_number=serial, model=body.model.strip(),
-        capacity=body.capacityTb, status=body.status.strip() or "Healthy",
+        data_center_id=dc.data_center_id, serial_number=serial, model=model,
+        capacity=body.capacityTb, status="Healthy",
     )
-    db.add(drive)
-    db.commit()
-    db.refresh(drive)
+    try:
+        db.add(drive)
+        db.commit()
+        db.refresh(drive)
+    except IntegrityError:
+        db.rollback()
+        if db.query(models.HardDrive).filter_by(serial_number=serial).first():
+            raise HTTPException(status_code=409, detail=f"Drive {serial} already exists")
+        raise HTTPException(status_code=409, detail="Drive registration conflicts with existing data")
     return {"serial": drive.serial_number, "model": drive.model, "capacityTb": drive.capacity,
             "status": drive_status(drive.status), "dc": dc.name}
 
