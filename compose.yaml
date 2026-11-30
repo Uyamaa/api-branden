@@ -1,9 +1,11 @@
 services:
   api-branden:
     image: ghcr.io/uyamaa/api-branden:latest
-    build:
-      context: .
     container_name: api-branden-container
+    networks:
+      - default   # keeps kafka / ingest-consumer talking to it
+      - shared    # lets the frontend reach it
+    
     environment:
       DATABASE_URL: ${DATABASE_URL}
       DEFAULT_USER_ID: ${DEFAULT_USER_ID:-}
