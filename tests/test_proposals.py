@@ -77,19 +77,87 @@ def test_nothing_is_written_until_approved_and_order_is_enforced(client):
     assert client.post(f"/api/proposals/{items[0]['id']}/approve").status_code == 409  # not twice
 
 
+
 def test_replacement_needs_an_existing_new_drive_and_writes_a_record(client):
+
     _make_high()
-    items = client.get(f"/api/drives/{SERIAL}/proposals").json()["items"]
-    client.post(f"/api/proposals/{items[0]['id']}/approve")
+
+    items = client.get(
+        f"/api/drives/{SERIAL}/proposals"
+    ).json()["items"]
+
+    approval = client.post(
+        f"/api/proposals/{items[0]['id']}/approve"
+    )
+
+    assert approval.status_code == 200
+
     rid = items[1]["id"]
-    assert client.post(f"/api/proposals/{rid}/approve", json={}).status_code == 422
-    assert client.post(f"/api/proposals/{rid}/approve", json={"newSerial": "NOPE"}).status_code == 404
-    assert client.post(f"/api/proposals/{rid}/approve", json={"newSerial": SERIAL}).status_code == 422
+
+    # Reject missing replacement information.
+
+    assert client.post(
+        f"/api/proposals/{rid}/approve",
+        json={}
+    ).status_code == 422
+
+    # Reject an unknown drive.
+
+    assert client.post(
+        f"/api/proposals/{rid}/approve",
+        json={"newSerial": "NOPE"}
+    ).status_code == 404
+
+    # Reject replacing a drive with itself.
+
+    assert client.post(
+        f"/api/proposals/{rid}/approve",
+        json={"newSerial": SERIAL}
+    ).status_code == 422
+
+    # Create an eligible spare drive.
+
     _new_drive()
-    r = client.post(f"/api/proposals/{rid}/approve", json={"newSerial": "NEW-0001"})
-    assert r.status_code == 200 and r.json()["proposal"]["status"] == "approved"
-    reps = client.get("/api/replacements?month=" + date.today().strftime("%Y-%m")).json()["items"]
-    assert any(x["newSerial"] == "NEW-0001" for x in reps)
+
+    # Approve the replacement proposal.
+
+    r = client.post(
+        f"/api/proposals/{rid}/approve",
+        json={"newSerial": "NEW-0001"}
+    )
+
+    assert r.status_code == 200, r.text
+
+    assert r.json()["proposal"]["status"] == "approved"
+
+    # Verify the replacement record.
+
+    reps = client.get(
+        "/api/replacements?month="
+        + date.today().strftime("%Y-%m")
+    ).json()["items"]
+
+    assert any(
+        x["newSerial"] == "NEW-0001"
+        for x in reps
+    )
+
+    # Verify the inventory lifecycle.
+
+    with SessionLocal() as db:
+
+        old = db.query(models.HardDrive).filter_by(
+            serial_number=SERIAL
+        ).one()
+
+        new = db.query(models.HardDrive).filter_by(
+            serial_number="NEW-0001"
+        ).one()
+
+        assert old.deployment_status == "retired"
+
+        assert new.deployment_status == "installed"
+
 
 
 def test_skipping_step_one_unlocks_step_two_and_edits_are_used(client):
