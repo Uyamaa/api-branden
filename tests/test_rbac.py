@@ -54,7 +54,8 @@ def test_technician_can_work_but_not_manage(people):
     c, t = people
     h = t["tech"]
     assert c.get("/api/users", headers=h).status_code == 403
-    assert c.post("/api/drives", headers=h, json=DRIVE).status_code == 201
+    assert c.post("/api/drives", headers=h, json=DRIVE).status_code == 403
+    assert c.post("/api/drives", headers=t["admin"], json=DRIVE).status_code == 201
     assert c.post("/api/maintenance", headers=h, json=MAINT).status_code == 201
     assert c.post("/api/drives/ZL2C4M8Q/assistant", headers=h).status_code == 200
     assert c.delete("/api/drives/NEW-001", headers=h).status_code == 403
@@ -67,6 +68,7 @@ def test_admin_can_do_everything_and_change_roles(people):
     h = t["admin"]
     assert c.post("/api/data-centres", headers=h, json={"name": "Cape Town DC-09", "location": "Cape Town"}).status_code == 201
     assert c.post("/api/drives", headers=h, json=DRIVE).status_code == 201
+    assert c.post("/api/drives", headers=h, json=DRIVE).status_code == 409
     assert c.delete("/api/drives/NEW-001", headers=h).status_code == 200
     r = c.put("/api/users/3/role", headers=h, json={"role": "technician"})
     assert r.status_code == 200 and r.json()["access"] == "technician"
