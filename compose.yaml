@@ -1,17 +1,20 @@
 services:
   api-branden:
     image: ghcr.io/uyamaa/api-branden:latest
+    build:
+      context: .
     container_name: api-branden-container
-    networks:
-      - default   # keeps kafka / ingest-consumer talking to it
-      - shared    # lets the frontend reach it
-    
     environment:
       DATABASE_URL: ${DATABASE_URL}
       DEFAULT_USER_ID: ${DEFAULT_USER_ID:-}
       INGEST_API_KEY: ${INGEST_API_KEY:-}
     ports:
       - "8002:8000"
+    extra_hosts:
+      - "db:host-gateway"   # DATABASE_URL uses host "db"; resolve it to the server, where Postgres publishes 5432
+    networks:
+      - default   # kafka and ingest-consumer reach the API here
+      - shared    # the frontend (api-emelda) reaches the API here
     restart: unless-stopped
 
   # ---- streaming: collectors -> Kafka -> consumer -> /api/ingest/readings ----
