@@ -1,3 +1,4 @@
+
 services:
   api-branden:
     image: ghcr.io/uyamaa/api-branden:latest
@@ -8,16 +9,18 @@ services:
       DATABASE_URL: ${DATABASE_URL}
       DEFAULT_USER_ID: ${DEFAULT_USER_ID:-}
       INGEST_API_KEY: ${INGEST_API_KEY:-}
+      ALERT_SERVICE_URL: http://api-kagiso-container:8000
+      ALERT_SERVICE_KEY: ${ALERT_SERVICE_KEY:-}
     ports:
       - "8002:8000"
     extra_hosts:
-      - "db:host-gateway"   # DATABASE_URL uses host "db"; resolve it to the server, where Postgres publishes 5432
+      - "db:host-gateway"
     networks:
-      - default   # kafka and ingest-consumer reach the API here
-      - shared    # the frontend (api-emelda) reaches the API here
+      - default
+      - shared
     restart: unless-stopped
 
-  # ---- streaming: collectors -> Kafka -> consumer -> /api/ingest/readings ----
+  # Streaming: collectors -> Kafka -> consumer -> API
   kafka:
     image: apache/kafka:3.9.0
     container_name: uyamaa-kafka
@@ -27,7 +30,6 @@ services:
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_LISTENERS: PLAINTEXT://:9092,EXTERNAL://:9094,CONTROLLER://:9093
-      # PLAINTEXT = inside Docker; EXTERNAL = collectors outside (set KAFKA_EXTERNAL_HOST to the server's address)
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://${KAFKA_EXTERNAL_HOST:-localhost}:9094
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
@@ -37,8 +39,7 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_LOG_RETENTION_HOURS: 168
     ports:
-      # The external listener has NO login or encryption. Keep it on localhost until you add
-      # SASL/TLS or a VPN; set KAFKA_BIND=0.0.0.0 only on a network you trust.
+      # Keep on localhost until SASL/TLS or VPN is configured.
       - "${KAFKA_BIND:-127.0.0.1}:9094:9094"
     volumes:
       - kafka_data:/var/lib/kafka/data
