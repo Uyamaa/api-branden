@@ -75,16 +75,84 @@ def test_maintenance_validation(client):
     assert client.post("/api/maintenance", json={"serial": "ZL2C4M8Q", "dc": "Nowhere", "type": "x", "date": "2026-10-06"}).status_code == 404
 
 
+
 def test_replacements(client):
-    body = client.get("/api/replacements?month=2026-10").json()
+
+    body = client.get(
+        "/api/replacements?month=2026-10"
+    ).json()
+
     assert body["monthTotal"] == 1
-    assert body["items"][0] == {"id": 1, "date": "2026-10-04", "oldSerial": "7JG2K9HG", "newSerial": "7JG1R3VA",
-                                "reason": "Reallocated sectors", "by": "Lukas Weber", "dc": "Frankfurt DC-02"}
-    assert client.get("/api/replacements?month=2026-09").json()["monthTotal"] == 0
-    assert client.get("/api/replacements?month=bad").status_code == 422
-    r = client.post("/api/replacements", json={"oldSerial": "ZL2C4M8Q", "newSerial": "ZL2C4M9R", "date": "2026-10-06", "reason": "Predicted failure"})
-    assert r.status_code == 201 and r.json()["dc"] == "London DC-01"
-    assert client.get("/api/replacements?month=2026-10").json()["monthTotal"] == 2
+
+    assert body["items"][0] == {
+        "id": 1,
+        "date": "2026-10-04",
+        "oldSerial": "7JG2K9HG",
+        "newSerial": "7JG1R3VA",
+        "reason": "Reallocated sectors",
+        "by": "Lukas Weber",
+        "dc": "Frankfurt DC-02"
+    }
+
+    assert client.get(
+        "/api/replacements?month=2026-09"
+    ).json()["monthTotal"] == 0
+
+    assert client.get(
+        "/api/replacements?month=bad"
+    ).status_code == 422
+
+    # Verify that an installed drive cannot be
+    # used as a replacement.
+
+    invalid = client.post(
+        "/api/replacements",
+        json={
+            "oldSerial": "ZL2C4M8Q",
+            "newSerial": "ZL2C4M9R",
+            "date": "2026-10-06",
+            "reason": "Predicted failure"
+        }
+    )
+
+    assert invalid.status_code == 409
+
+    # Register an eligible spare drive.
+
+    spare = client.post(
+        "/api/drives",
+        json={
+            "serial": "TEST-SPARE",
+            "model": "Exos X18",
+            "capacityTb": 18,
+            "dc": "London DC-01",
+            "status": "Healthy",
+            "deploymentStatus": "spare"
+        }
+    )
+
+    assert spare.status_code == 201, spare.text
+
+    # Record the replacement using the spare.
+
+    r = client.post(
+        "/api/replacements",
+        json={
+            "oldSerial": "ZL2C4M8Q",
+            "newSerial": "TEST-SPARE",
+            "date": "2026-10-06",
+            "reason": "Predicted failure"
+        }
+    )
+
+    assert r.status_code == 201, r.text
+
+    assert r.json()["dc"] == "London DC-01"
+
+    assert client.get(
+        "/api/replacements?month=2026-10"
+    ).json()["monthTotal"] == 2
+
 
 
 def test_replacement_validation(client):
