@@ -1,14 +1,16 @@
 
-"""Automatically assess new SMART readings."""
+"""Automatically assess SMART readings for registered drives."""
 
 import json
 import logging
 import math
 import os
 import time
+
 from datetime import datetime, timezone
 
 import httpx
+
 from sqlalchemy import func, select
 
 from . import assistant, models
@@ -24,10 +26,13 @@ ALERT_TYPE = "ML failure risk"
 def pending_readings():
     """
     Find the latest unassessed SMART reading for each drive.
+
+    By default, all registered drives are eligible
+    for automatic predictions.
     """
 
     serial = os.getenv(
-        "PREDICTION_SERIAL", "E2E-TEST-001"
+        "PREDICTION_SERIAL", ""
     ).strip()
 
     r = models.SmartReading
@@ -68,16 +73,26 @@ def pending_readings():
         .order_by(latest.c.reading_id)
     )
 
+    # Optional restriction for isolated testing.
+    # An empty value enables predictions for all drives.
+
     if serial:
-        stmt = stmt.where(d.serial_number == serial)
+        stmt = stmt.where(
+            d.serial_number == serial
+        )
 
     with SessionLocal() as db:
-        return [tuple(row) for row in db.execute(stmt)]
+
+        return [
+            tuple(row)
+            for row in db.execute(stmt)
+        ]
 
 
 def request_prediction(drive_id, reading_id):
     """
-    Request an assessment from Lesego's ML service.
+    Request a failure-risk assessment from
+    Lesego's machine learning service.
     """
 
     url = os.getenv(
@@ -86,49 +101,74 @@ def request_prediction(drive_id, reading_id):
     ).rstrip("/")
 
     response = httpx.post(
+
         f"{url}/predict",
+
         json={
             "drive_id": drive_id,
             "reading_id": reading_id,
         },
+
         timeout=15,
+
     )
 
     response.raise_for_status()
 
     data = response.json()
 
+    # Validate that the prediction corresponds
+    # to the requested drive and SMART reading.
+
     if (
         data.get("drive_id") != drive_id
         or data.get("reading_id") != reading_id
     ):
+
         raise ValueError(
             "Prediction response does not match "
-            "the requested reading"
+            "the requested SMART reading."
         )
 
-    probability = float(data["failure_probability"])
+    probability = float(
+        data["failure_probability"]
+    )
+
     risk = data["risk_level"].strip().title()
+
+    # Validate model output.
 
     if (
         not math.isfinite(probability)
         or not 0 <= probability <= 1
     ):
-        raise ValueError("Invalid probability")
+
+        raise ValueError(
+            "Invalid failure probability."
+        )
 
     if risk not in {"Low", "Medium", "High"}:
-        raise ValueError("Invalid risk level")
+
+        raise ValueError(
+            f"Invalid risk level: {risk}"
+        )
 
     return probability, risk
 
 
 def latest_reading_id(db, drive_id):
+    """
+    Retrieve the latest SMART reading ID
+    associated with a particular drive.
+    """
 
     r = models.SmartReading
 
     return (
         db.query(r.reading_id)
-        .filter(r.drive_id == drive_id)
+        .filter(
+            r.drive_id == drive_id
+        )
         .order_by(
             r.collected_at.desc().nullslast(),
             r.reading_id.desc()
@@ -140,10 +180,17 @@ def latest_reading_id(db, drive_id):
 
 def assess_reading(drive_id, reading_id):
     """
-    Generate and persist a prediction and its associated alert.
+    Generate and persist a prediction.
+
+    Medium and High risk predictions automatically
+    generate AI alerts.
+
+    Low risk predictions resolve previous
+    automatically generated warnings.
     """
 
-    # Retrieve the exact SMART reading.
+    # STEP 1:
+    # Retrieve and validate the SMART reading.
 
     with SessionLocal() as db:
 
@@ -152,36 +199,77 @@ def assess_reading(drive_id, reading_id):
             reading_id
         )
 
-        if (
-            reading is None
-            or reading.drive_id != drive_id
-        ):
+        if reading is None:
+
+            log.warning(
+                "SMART reading %s does not exist",
+                reading_id
+            )
+
             return False
 
-        if latest_reading_id(db, drive_id) != reading_id:
+        if reading.drive_id != drive_id:
+
+            log.warning(
+                "Reading %s does not belong to drive %s",
+                reading_id,
+                drive_id
+            )
+
             return False
+
+        # Skip outdated readings.
+
+        if latest_reading_id(
+            db,
+            drive_id
+        ) != reading_id:
+
+            return False
+
+        # Prevent duplicate predictions.
 
         existing = (
-            db.query(models.Prediction.prediction_id)
-            .filter_by(reading_id=reading_id)
+            db.query(
+                models.Prediction.prediction_id
+            )
+            .filter_by(
+                reading_id=reading_id
+            )
             .first()
         )
 
         if existing:
+
             return False
+
+        # Identify abnormal SMART attributes.
 
         issues = assistant.anomalies(reading)
 
-    # Generate ML prediction.
+
+    # STEP 2:
+    # Request an ML prediction.
 
     probability, risk = request_prediction(
         drive_id,
         reading_id
     )
 
+    log.info(
+        "ML assessment: drive=%s reading=%s "
+        "probability=%.2f risk=%s",
+        drive_id,
+        reading_id,
+        probability,
+        risk
+    )
+
     written = None
 
-    # Generate an alert for Medium or High risk.
+
+    # STEP 3:
+    # Generate an AI alert when necessary.
 
     if risk in {"Medium", "High"}:
 
@@ -192,164 +280,296 @@ def assess_reading(drive_id, reading_id):
             issues
         )
 
-        # Fall back to a template if the AI service is unavailable.
+        # Fall back to a template when
+        # the AI service is unavailable.
 
         if written is None:
 
+            log.warning(
+                "AI service unavailable for drive %s; "
+                "using template alert",
+                drive_id
+            )
+
             written = {
+
                 "message": (
+
                     assistant.template_message(
                         drive_id,
                         probability,
                         issues
                     )
+
                     if issues
+
                     else (
-                        f"Drive {drive_id} has a model-estimated "
-                        f"failure probability of {probability:.0%}."
+
+                        f"Drive {drive_id} has a "
+                        f"model-estimated failure "
+                        f"probability of {probability:.0%}."
+
                     )
+
                 ),
+
                 "steps": assistant.STEPS[risk],
+
                 "source": "template",
+
             }
+
+
+    # STEP 4:
+    # Save the prediction and associated alert.
 
     now = datetime.now(timezone.utc)
 
-    # Save prediction and alert in one database transaction.
-
     with SessionLocal() as db:
+
+        # Lock the drive record while updating
+        # its assessment and status.
 
         drive = (
             db.query(models.HardDrive)
-            .filter_by(drive_id=drive_id)
+            .filter_by(
+                drive_id=drive_id
+            )
             .with_for_update()
             .first()
         )
 
         if drive is None:
+
             return False
 
-        # Do not save an outdated assessment.
+        # Check whether a newer SMART reading
+        # arrived while inference was running.
 
-        if latest_reading_id(db, drive_id) != reading_id:
+        if latest_reading_id(
+            db,
+            drive_id
+        ) != reading_id:
+
+            log.info(
+                "Skipping outdated reading %s "
+                "for drive %s",
+                reading_id,
+                drive_id
+            )
+
             return False
+
+        # Recheck duplicate prevention.
 
         existing = (
-            db.query(models.Prediction.prediction_id)
-            .filter_by(reading_id=reading_id)
+            db.query(
+                models.Prediction.prediction_id
+            )
+            .filter_by(
+                reading_id=reading_id
+            )
             .first()
         )
 
         if existing:
+
             return False
 
-        # Persist prediction.
+
+        # Create the prediction record.
 
         pred = models.Prediction(
+
             drive_id=drive_id,
+
             reading_id=reading_id,
+
             predicted_failure_date=None,
+
             risk_level=risk,
+
             confidence_level=probability,
+
             created_at=now,
+
         )
 
         db.add(pred)
+
         db.flush()
 
-        # Update risk status without overwriting confirmed
-        # failed, retired or replaced drive statuses.
 
-        status = (drive.status or "").strip().lower()
+        # STEP 5:
+        # Automatically update the drive status.
+        #
+        # Confirmed failed, retired or replaced drives
+        # must not be incorrectly marked as healthy.
+
+        status = (
+            drive.status or ""
+        ).strip().lower()
 
         if status in {
+
             "healthy",
+
             "at risk",
+
             "warning",
+
             "critical",
-            "degraded"
+
+            "degraded",
+
         }:
 
             drive.status = {
+
                 "Low": "Healthy",
+
                 "Medium": "At risk",
+
                 "High": "Critical",
+
             }[risk]
 
-        # Resolve previous warnings created by this worker.
-        # Preserve historical and manually created alerts.
+
+        # STEP 6:
+        # Resolve previous automatically generated alerts.
+        #
+        # Historical and manually created alerts
+        # are preserved.
 
         previous_alerts = (
+
             db.query(models.Alert)
+
             .filter_by(
+
                 drive_id=drive_id,
+
                 alert_type=ALERT_TYPE
+
             )
+
             .all()
+
         )
 
         for alert in previous_alerts:
 
             if is_open(alert.outcome):
+
                 alert.outcome = "Resolved"
 
+
+        # Retrieve the current active AI message.
+
         message = db.get(
+
             models.AlertMessage,
+
             drive_id
+
         )
+
+
+        # STEP 7:
+        # Store a new alert for Medium or High risk.
 
         if written is not None:
 
             if message is None:
 
                 message = models.AlertMessage(
+
                     drive_id=drive_id
+
                 )
 
                 db.add(message)
 
             message.risk_level = risk
-            message.probability = probability
-            message.message = written["message"]
-            message.steps = json.dumps(written["steps"])
-            message.source = written["source"]
-            message.created_at = now.replace(tzinfo=None)
 
-            # Create the alert history record.
+            message.probability = probability
+
+            message.message = written["message"]
+
+            message.steps = json.dumps(
+                written["steps"]
+            )
+
+            message.source = written["source"]
+
+            message.created_at = now.replace(
+                tzinfo=None
+            )
+
+
+            # Create a permanent alert history record.
 
             db.add(
+
                 models.Alert(
+
                     drive_id=drive_id,
+
                     prediction_id=pred.prediction_id,
+
                     data_center_id=drive.data_center_id,
+
                     alert_date=now.date(),
+
                     alert_type=ALERT_TYPE,
+
                     severity=(
+
                         "Critical"
+
                         if risk == "High"
+
                         else "Warning"
+
                     ),
+
                     outcome="Open",
+
                 )
+
             )
+
+
+        # STEP 8:
+        # Remove outdated active warnings
+        # when the latest prediction is Low risk.
 
         elif message is not None:
 
-            # Low risk: remove the outdated active written warning.
-            # Historical alert records remain in the database.
-
             db.delete(message)
+
+
+        # STEP 9:
+        # Commit all changes together.
 
         db.commit()
 
+
     log.info(
+
         "Assessment saved: drive=%s reading=%s "
         "probability=%s risk=%s source=%s",
+
         drive_id,
+
         reading_id,
+
         probability,
+
         risk,
+
         written["source"] if written else "none"
+
     )
 
     return True
@@ -357,63 +577,149 @@ def assess_reading(drive_id, reading_id):
 
 def run_cycle():
     """
-    Process pending SMART readings.
+    Process the latest unassessed SMART readings
+    across all eligible drives.
     """
 
-    for drive_id, reading_id in pending_readings():
+    pending = pending_readings()
+
+    if pending:
+
+        log.info(
+            "Found %s pending drive assessments",
+            len(pending)
+        )
+
+    for drive_id, reading_id in pending:
 
         try:
 
             assess_reading(
+
                 drive_id,
+
                 reading_id
+
             )
 
         except Exception:
 
+            # One unsuccessful assessment must not
+            # prevent other drives from being assessed.
+
             log.exception(
+
                 "Assessment failed for drive=%s "
                 "reading=%s; will retry",
+
                 drive_id,
+
                 reading_id
+
             )
 
 
 def main():
+    """
+    Continuously monitor PostgreSQL for
+    unassessed SMART readings.
+    """
 
     logging.basicConfig(
+
         level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(message)s"
+
+        format=(
+            "%(asctime)s "
+            "%(levelname)s "
+            "%(message)s"
+        )
+
     )
 
     interval = max(
+
         1,
-        int(os.getenv("PREDICTION_INTERVAL", "10"))
+
+        int(
+            os.getenv(
+                "PREDICTION_INTERVAL",
+                "10"
+            )
+        )
+
+    )
+
+    serial = os.getenv(
+        "PREDICTION_SERIAL",
+        ""
+    ).strip()
+
+    log.info(
+
+        "Prediction worker started; "
+        "interval=%ss; serial=%s",
+
+        interval,
+
+        serial or "all drives"
+
     )
 
     log.info(
-        "Prediction worker started; interval=%ss; serial=%s",
-        interval,
+
+        "ML service: %s",
+
         os.getenv(
-            "PREDICTION_SERIAL",
-            "E2E-TEST-001"
-        ) or "all drives"
+
+            "ML_SERVICE_URL",
+
+            "http://hdd_failure_predictor:8000"
+
+        )
+
     )
 
-    while True:
+    log.info(
 
-        try:
+        "AI alert service: %s",
 
-            run_cycle()
+        os.getenv(
 
-        except Exception:
+            "ALERT_SERVICE_URL",
 
-            log.exception(
-                "Unable to query pending readings; will retry"
-            )
+            "http://api-kagiso-container:8000"
 
-        time.sleep(interval)
+        )
+
+    )
+
+    try:
+
+        while True:
+
+            try:
+
+                run_cycle()
+
+            except Exception:
+
+                log.exception(
+
+                    "Unable to query pending readings; "
+                    "will retry"
+
+                )
+
+            time.sleep(interval)
+
+    except KeyboardInterrupt:
+
+        log.info(
+            "Prediction worker stopped"
+        )
 
 
 if __name__ == "__main__":
+
     main()
