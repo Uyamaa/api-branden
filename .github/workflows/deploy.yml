@@ -3,47 +3,82 @@ name: Fleet API
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+
   pull_request:
+
+  workflow_dispatch:
+
 
 permissions:
   contents: read
   packages: write
 
+
 jobs:
+
   test:
+
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure Python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - run: pip install -r requirements.txt
+      - name: Install dependencies
+        run: pip install -r requirements.txt
 
-      - run: pytest -q
+      - name: Run automated tests
+        run: pytest -q
+
 
   deploy:
+
     needs: test
-    if: github.ref == 'refs/heads/main'
-    runs-on: self-hosted
+
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+
+    runs-on: [self-hosted, Linux, X64]
+
+    concurrency:
+      group: deploy-api-branden
+      cancel-in-progress: false
 
     steps:
-      - uses: actions/checkout@v4
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
       - name: Login to GHCR
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io \
-            -u "${{ github.actor }}" --password-stdin
+            -u "${{ github.actor }}" \
+            --password-stdin
+
+      - name: Verify shared network
+        run: |
+          docker network inspect api-lesego_default > /dev/null
 
       - name: Build and deploy
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           INGEST_API_KEY: ${{ secrets.INGEST_API_KEY }}
           ALERT_SERVICE_KEY: ${{ secrets.ALERT_SERVICE_KEY }}
+
         run: |
-          docker compose build
-          docker compose push
-          docker compose up -d
+          docker compose build api-branden ingest-consumer
+
+          docker compose push api-branden ingest-consumer
+
+          docker compose up -d --no-build
+
+          docker compose ps
+
+          docker compose logs --tail 30 prediction-worker
