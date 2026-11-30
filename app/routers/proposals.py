@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from .. import assistant, models
+from .. import assistant, models, inventory
 from ..database import get_db
 from ..deps import acting_user, require_permission
 from .ingest import require_key
@@ -60,6 +60,8 @@ def _add(db: Session, drive: models.HardDrive, prediction_id, actions: list[dict
 
 def _ensure_rules(db: Session, drive: models.HardDrive):
     """Make the rule-based suggestions for the drive's latest high-risk prediction, once."""
+    if drive.deployment_status == "retired":
+        return
     pred, _ = assistant.latest(db, drive)
     if pred is None or assistant.normalise_risk(pred.risk_level) != "High":
         return
@@ -150,17 +152,9 @@ def approve(proposal_id: int, request: Request, body: ApproveIn | None = None, d
     else:
         if not body.newSerial:
             raise HTTPException(status_code=422, detail="Enter the new drive's serial number.")
-        new = db.query(models.HardDrive).filter(models.HardDrive.serial_number == body.newSerial.strip()).first()
-        if new is None:
-            raise HTTPException(status_code=404, detail=f"Drive {body.newSerial} not found. Add the new drive first.")
-        if new.drive_id == drive.drive_id:
-            raise HTTPException(status_code=422, detail="The new drive must be different from the old drive")
         reason = (body.reason or draft.get("reason") or "").strip()
-        if not reason:
-            raise HTTPException(status_code=422, detail="Give a reason for the replacement.")
-        record = models.Replacement(
-            drive_id=drive.drive_id, data_center_id=drive.data_center_id, replacement_date=when,
-            replaced_by=user.user_id, reason=reason, new_drive_id=new.drive_id)
+        record, drive, new = inventory.retire_and_install(
+            db, drive.serial_number, body.newSerial, when, reason, user.user_id, proposal_id=p.proposal_id)
         edits = {"newSerial": new.serial_number, "reason": reason, "date": when.isoformat()}
 
     db.add(record)
@@ -201,6 +195,8 @@ class AgentProposalsIn(BaseModel):
 def agent_proposals(serial: str, body: AgentProposalsIn, db: Session = Depends(get_db)):
     """The alert agent suggests its own steps. They replace any suggestions still waiting for a decision."""
     drive = _drive(db, serial)
+    if drive.deployment_status == "retired":
+        raise HTTPException(409, "Drive is retired")
     for a in body.actions:
         if a.kind not in KINDS:
             raise HTTPException(status_code=422, detail=f"Unknown kind {a.kind!r}. Use one of: {', '.join(KINDS)}.")
