@@ -15,12 +15,38 @@ def _make_high(serial=SERIAL, prob=0.95):
     db.close()
 
 
+
 def _new_drive(serial="NEW-0001"):
+
     db = SessionLocal()
-    old = db.query(models.HardDrive).filter(models.HardDrive.serial_number == SERIAL).first()
-    db.add(models.HardDrive(serial_number=serial, model="Exos", capacity=18, status="Healthy", data_center_id=old.data_center_id))
-    db.commit()
-    db.close()
+
+    try:
+
+        old = (
+            db.query(models.HardDrive)
+            .filter(
+                models.HardDrive.serial_number == SERIAL
+            )
+            .first()
+        )
+
+        db.add(
+            models.HardDrive(
+                serial_number=serial,
+                model="Exos",
+                capacity=old.capacity,
+                status="Healthy",
+                deployment_status="spare",
+                data_center_id=old.data_center_id
+            )
+        )
+
+        db.commit()
+
+    finally:
+
+        db.close()
+
 
 
 def test_high_risk_gets_two_suggestions_once(client):
