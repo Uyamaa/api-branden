@@ -1,6 +1,7 @@
 
 import json
 import os
+
 from datetime import date, datetime, timezone
 
 import httpx
@@ -8,48 +9,102 @@ from sqlalchemy.orm import Session
 
 from . import models
 
-# Where the alert service runs.
-# Set ALERT_SERVICE_URL to an empty value to disable it.
+
 SERVICE_URL = "ALERT_SERVICE_URL"
+
 DEFAULT_SERVICE_URL = "http://api-kagiso-container:8000"
+
 SERVICE_TIMEOUT = 12
+
 
 STEPS = {
     "High": [
         "Back up this drive's data",
-        "Schedule replacement as soon as possible"
+        "Schedule replacement as soon as possible",
     ],
     "Medium": [
         "Schedule an inspection",
-        "Keep monitoring this drive"
+        "Keep monitoring this drive",
     ],
 }
 
 
 def normalise_risk(raw: str | None) -> str | None:
-    """Normalise the risk level."""
-    key = (raw or "").strip().lower().removesuffix("risk").strip()
-    return {"high": "High", "medium": "Medium"}.get(key)
+
+    key = (
+        (raw or "")
+        .strip()
+        .lower()
+        .removesuffix("risk")
+        .strip()
+    )
+
+    return {
+        "high": "High",
+        "medium": "Medium"
+    }.get(key)
 
 
 def _rules(r: models.SmartReading):
-    """SMART reading thresholds."""
+
     temp = r.temperature or 0
 
     return [
-        ("Temperature", f"{temp:g}°C", temp >= 45, "high temperature"),
-        ("Reallocated sectors", r.reallocated_sectors, bool(r.reallocated_sectors), "high reallocated sectors"),
-        ("Pending sectors", r.current_pending_sector, bool(r.current_pending_sector), "pending sectors detected"),
-        ("Uncorrectable", r.reported_uncorrectable, bool(r.reported_uncorrectable), "reported uncorrectable errors"),
-        ("Offline uncorrectable", r.offline_uncorrectable, bool(r.offline_uncorrectable), "offline uncorrectable sectors"),
-        ("Spin retries", r.spin_retry_count, bool(r.spin_retry_count), "spin retries"),
-        ("End-to-end errors", r.end_to_end_error, bool(r.end_to_end_error), "end-to-end errors"),
-        ("Command timeouts", r.command_timeout, bool(r.command_timeout), "command timeouts"),
+        (
+            "Temperature",
+            f"{temp:g}°C",
+            temp >= 45,
+            "high temperature"
+        ),
+        (
+            "Reallocated sectors",
+            r.reallocated_sectors,
+            bool(r.reallocated_sectors),
+            "high reallocated sectors"
+        ),
+        (
+            "Pending sectors",
+            r.current_pending_sector,
+            bool(r.current_pending_sector),
+            "pending sectors detected"
+        ),
+        (
+            "Uncorrectable",
+            r.reported_uncorrectable,
+            bool(r.reported_uncorrectable),
+            "reported uncorrectable errors"
+        ),
+        (
+            "Offline uncorrectable",
+            r.offline_uncorrectable,
+            bool(r.offline_uncorrectable),
+            "offline uncorrectable sectors"
+        ),
+        (
+            "Spin retries",
+            r.spin_retry_count,
+            bool(r.spin_retry_count),
+            "spin retries"
+        ),
+        (
+            "End-to-end errors",
+            r.end_to_end_error,
+            bool(r.end_to_end_error),
+            "end-to-end errors"
+        ),
+        (
+            "Command timeouts",
+            r.command_timeout,
+            bool(r.command_timeout),
+            "command timeouts"
+        ),
     ]
 
 
-def evidence(reading: models.SmartReading | None) -> list[dict]:
-    """The abnormal readings shown on the drive page."""
+def evidence(
+    reading: models.SmartReading | None
+) -> list[dict]:
+
     if reading is None:
         return []
 
@@ -57,14 +112,21 @@ def evidence(reading: models.SmartReading | None) -> list[dict]:
         {
             "label": label,
             "value": str(value),
-            "level": "danger" if label == "Reallocated sectors" else "warning"
+            "level": (
+                "danger"
+                if label == "Reallocated sectors"
+                else "warning"
+            ),
         }
         for label, value, bad, _ in _rules(reading)
         if bad
     ]
 
 
-def anomalies(reading: models.SmartReading | None) -> list[str]:
+def anomalies(
+    reading: models.SmartReading | None
+) -> list[str]:
+
     if reading is None:
         return []
 
@@ -76,6 +138,7 @@ def anomalies(reading: models.SmartReading | None) -> list[str]:
 
 
 def _phrase(items: list[str]) -> str:
+
     if not items:
         return "abnormal SMART readings"
 
@@ -90,7 +153,7 @@ def template_message(
     probability: float,
     issues: list[str]
 ) -> str:
-    """Fallback message when the alert service is unavailable."""
+
     return (
         f"Drive {drive_id} has a {probability:.0%} failure "
         f"probability, driven by {_phrase(issues)}."
@@ -103,41 +166,59 @@ def call_service(
     risk: str,
     issues: list[str]
 ) -> dict | None:
-    """Communicate with Kagiso's alert service."""
 
-    url = os.getenv(SERVICE_URL, DEFAULT_SERVICE_URL).strip()
+    url = os.getenv(
+        SERVICE_URL,
+        DEFAULT_SERVICE_URL
+    ).strip()
 
     if not url:
         return None
 
     api_key = os.getenv("ALERT_SERVICE_KEY", "")
-    headers = {"X-API-Key": api_key} if api_key else {}
+
+    headers = (
+        {"X-API-Key": api_key}
+        if api_key
+        else {}
+    )
 
     try:
-        r = httpx.post(
+
+        response = httpx.post(
             f"{url.rstrip('/')}/generate-alert",
+
             json={
                 "drive_id": drive_id,
                 "failure_probability": probability,
                 "risk_level": risk,
-                "anomalies": issues
+                "anomalies": issues,
             },
+
             headers=headers,
             timeout=SERVICE_TIMEOUT,
         )
 
-        r.raise_for_status()
-        body = r.json()
+        response.raise_for_status()
 
-        if body.get("alert_required") and body.get("message"):
+        body = response.json()
+
+        if (
+            body.get("alert_required")
+            and body.get("message")
+        ):
+
             return {
                 "message": body["message"],
                 "steps": body.get("steps") or STEPS[risk],
-                "source": body.get("source", "llm")
+                "source": body.get("source", "llm"),
             }
 
     except Exception as exc:
-        print(f"alert service unavailable, using template: {exc}")
+
+        print(
+            f"alert service unavailable, using template: {exc}"
+        )
 
     return None
 
@@ -150,7 +231,11 @@ def _view(
     predicted: date | None
 ) -> dict:
 
-    days = (predicted - date.today()).days if predicted else None
+    days = (
+        (predicted - date.today()).days
+        if predicted
+        else None
+    )
 
     return {
         "message": row["message"],
@@ -165,19 +250,31 @@ def _view(
     }
 
 
-def latest(db: Session, drive: models.HardDrive):
+def latest(
+    db: Session,
+    drive: models.HardDrive
+):
 
     pred = (
         db.query(models.Prediction)
-        .filter(models.Prediction.drive_id == drive.drive_id)
-        .order_by(models.Prediction.prediction_id.desc())
+        .filter(
+            models.Prediction.drive_id == drive.drive_id
+        )
+        .order_by(
+            models.Prediction.prediction_id.desc()
+        )
         .first()
     )
 
     reading = (
         db.query(models.SmartReading)
-        .filter(models.SmartReading.drive_id == drive.drive_id)
-        .order_by(models.SmartReading.reading_id.desc())
+        .filter(
+            models.SmartReading.drive_id == drive.drive_id
+        )
+        .order_by(
+            models.SmartReading.collected_at.desc().nullslast(),
+            models.SmartReading.reading_id.desc(),
+        )
         .first()
     )
 
@@ -188,19 +285,25 @@ def current(
     db: Session,
     drive: models.HardDrive
 ) -> dict | None:
-    """Return a stored alert or a template message."""
 
     pred, reading = latest(db, drive)
-    stored = db.get(models.AlertMessage, drive.drive_id)
+
+    stored = db.get(
+        models.AlertMessage,
+        drive.drive_id
+    )
 
     if stored is not None:
+
         row = {
             "message": stored.message,
             "steps": json.loads(stored.steps),
             "source": stored.source,
             "risk": stored.risk_level,
             "probability": stored.probability,
-            "createdAt": stored.created_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+            "createdAt": stored.created_at.strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            ),
         }
 
         return _view(
@@ -211,24 +314,28 @@ def current(
             pred.predicted_failure_date if pred else None
         )
 
-    risk = normalise_risk(pred.risk_level) if pred else None
+    risk = (
+        normalise_risk(pred.risk_level)
+        if pred
+        else None
+    )
 
     if risk is None:
         return None
 
-    prob = pred.confidence_level or 0
+    probability = pred.confidence_level or 0
 
     row = {
         "message": template_message(
             drive.drive_id,
-            prob,
+            probability,
             anomalies(reading)
         ),
         "steps": STEPS[risk],
         "source": "template",
         "risk": risk,
-        "probability": prob,
-        "createdAt": None
+        "probability": probability,
+        "createdAt": None,
     }
 
     return _view(
@@ -246,21 +353,29 @@ def generate(
     risk: str | None = None,
     probability: float | None = None
 ) -> dict | None:
-    """Generate and save an alert for a drive."""
 
     pred, reading = latest(db, drive)
 
     risk = (
         normalise_risk(risk)
         if risk
-        else (normalise_risk(pred.risk_level) if pred else None)
+        else (
+            normalise_risk(pred.risk_level)
+            if pred
+            else None
+        )
     )
 
     if risk is None:
         return None
 
     if probability is None:
-        probability = (pred.confidence_level or 0) if pred else 0.0
+
+        probability = (
+            (pred.confidence_level or 0)
+            if pred
+            else 0.0
+        )
 
     issues = anomalies(reading)
 
@@ -276,15 +391,24 @@ def generate(
             issues
         ),
         "steps": STEPS[risk],
-        "source": "template"
+        "source": "template",
     }
 
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    now = datetime.now(timezone.utc).replace(
+        tzinfo=None
+    )
 
-    row = db.get(models.AlertMessage, drive.drive_id)
+    row = db.get(
+        models.AlertMessage,
+        drive.drive_id
+    )
 
     if row is None:
-        row = models.AlertMessage(drive_id=drive.drive_id)
+
+        row = models.AlertMessage(
+            drive_id=drive.drive_id
+        )
+
         db.add(row)
 
     row.risk_level = risk
@@ -300,7 +424,9 @@ def generate(
         **written,
         "risk": risk,
         "probability": probability,
-        "createdAt": now.strftime("%Y-%m-%dT%H:%M:%SZ")
+        "createdAt": now.strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        ),
     }
 
     return _view(
