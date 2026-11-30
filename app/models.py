@@ -33,11 +33,16 @@ class DataCenter(Base):
     location = Column(String(100), nullable=False)
 
 
+
 class HardDrive(Base):
 
     __tablename__ = "hard_drive"
 
-    drive_id = Column(Integer, primary_key=True, index=True)
+    drive_id = Column(
+        Integer,
+        primary_key=True,
+        index=True
+    )
 
     data_center_id = Column(
         Integer,
@@ -51,9 +56,27 @@ class HardDrive(Base):
         nullable=False
     )
 
-    model = Column(String(50), nullable=False)
-    capacity = Column(Integer, nullable=False)
-    status = Column(String(20), nullable=False)
+    model = Column(
+        String(50),
+        nullable=False
+    )
+
+    capacity = Column(
+        Integer,
+        nullable=False
+    )
+
+    status = Column(
+        String(20),
+        nullable=False
+    )
+
+    deployment_status = Column(
+        String(20),
+        nullable=False,
+        default="installed",
+        server_default="installed"
+    )
 
 
 class SmartReading(Base):
