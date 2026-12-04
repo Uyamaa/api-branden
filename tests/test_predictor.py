@@ -21,7 +21,7 @@ def test_prediction_worker(client, monkeypatch):
     monkeypatch.setattr(
         assistant,
         "call_service",
-        lambda *_: {
+        lambda *_, **kwargs: {
             "message": "Generated test alert",
             "steps": ["Back up"],
             "source": "llm"
@@ -59,6 +59,7 @@ def test_prediction_worker(client, monkeypatch):
         assert pred.predicted_failure_date is None
 
         assert pred.confidence_level == 1.0
+        assert db.get(models.AlertMessage, drive_id).prediction_id == pred.prediction_id
 
         assert db.get(
             models.AlertMessage,

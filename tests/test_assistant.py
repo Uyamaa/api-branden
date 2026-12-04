@@ -6,10 +6,10 @@ def test_detail_has_template_alert_before_one_is_saved(client):
     a = client.get("/api/drives/ZL2C4M8Q").json()["assistant"]
     assert a["source"] == "template" and a["stored"] is False
     assert a["risk"] == "High" and a["probability"] == 91
-    assert "Drive 1 has a 91% failure probability" in a["message"]
-    assert a["steps"] == ["Back up this drive's data", "Schedule replacement as soon as possible"]
-    labels = [e["label"] for e in a["evidence"]]
-    assert "Reallocated sectors" in labels and "Pending sectors" in labels
+    assert "Drive 1: model risk score 91% (High)" in a["message"]
+    assert a["steps"][0] == assistant.alert_logic.BACKUP
+    assert "No recognised SMART anomaly" in a["message"]
+    assert a["evidence"] == []  # legacy prediction has no reading ID
 
 
 def test_healthy_drive_has_no_alert(client):
@@ -19,27 +19,31 @@ def test_healthy_drive_has_no_alert(client):
 def test_write_alert_uses_the_service_and_saves(client, monkeypatch):
     seen = {}
 
-    def fake(drive_id, probability, risk, issues):
+    def fake(drive_id, probability, risk, issues, **kwargs):
         seen.update(drive_id=drive_id, probability=probability, risk=risk, issues=issues)
         return {"message": "Written by the AI.", "steps": ["Do the thing"], "source": "llm"}
 
     monkeypatch.setattr(assistant, "call_service", fake)
-    r = client.post("/api/drives/ZL2C4M8Q/assistant", json={"riskLevel": "high", "failureProbability": 0.95})
+    r = client.post("/api/drives/ZL2C4M8Q/assistant", json={"riskLevel": "high", "failureProbability": 0.91})
     assert r.status_code == 200
     body = r.json()
     assert body["message"] == "Written by the AI." and body["source"] == "llm" and body["stored"] is True
-    assert body["probability"] == 95
-    assert seen["risk"] == "High" and seen["probability"] == 0.95 and "high reallocated sectors" in seen["issues"]
+    assert body["probability"] == 91
+    assert seen["risk"] == "High" and seen["probability"] == 0.91 and seen["issues"] == []
     # It is now what the drive page and the dashboard show.
     assert client.get("/api/drives/ZL2C4M8Q").json()["assistant"]["message"] == "Written by the AI."
     top = client.get("/api/dashboard").json()["attention"][0]
     assert top["serial"] == "ZL2C4M8Q" and top["message"] == "Written by the AI." and top["source"] == "llm"
 
 
+def test_browser_cannot_override_risk(client):
+    assert client.post("/api/drives/ZL2C4M8Q/assistant", json={"riskLevel": "High", "failureProbability": 0.99}).status_code == 422
+
+
 def test_write_alert_falls_back_to_template_when_service_is_off(client):
     body = client.post("/api/drives/ZL2C4M9R/assistant").json()
     assert body["source"] == "template" and body["risk"] == "Medium"
-    assert body["steps"] == ["Schedule an inspection", "Keep monitoring this drive"]
+    assert body["steps"] == assistant.alert_logic.STEPS["Medium"]
 
 
 def test_write_alert_for_low_risk_is_refused(client):
