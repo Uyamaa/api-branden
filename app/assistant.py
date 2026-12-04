@@ -2,6 +2,7 @@
 import json
 import math
 import os
+from .utils import iso
 
 from datetime import date, datetime, timezone
 
@@ -292,67 +293,147 @@ def _assessed_reading(db, drive, pred):
     return reading if reading is not None and reading.drive_id == drive.drive_id else None
 
 
+def _steps(value):
+    try:
+        items = json.loads(value)
+        return [s for s in items if isinstance(s, str)] if isinstance(items, list) else []
+    except (ValueError, TypeError):
+        return []
+
+
+def archive_message(db, message):
+    if message is None:
+        return
+    db.add(models.AlertMessageArchive(
+        **{name: getattr(message, name) for name in (
+            "drive_id", "prediction_id", "risk_level", "probability", "message",
+            "steps", "source", "created_at")},
+        archived_at=datetime.now(timezone.utc).replace(tzinfo=None),
+    ))
+
+
+def assessment_history(db, drive, limit=100):
+    """Historical messages are records, never actionable guidance."""
+    active = db.get(models.AlertMessage, drive.drive_id)
+    archived = (db.query(models.AlertMessageArchive).filter_by(drive_id=drive.drive_id)
+                .order_by(models.AlertMessageArchive.archive_id.desc()).limit(limit).all())
+    return [{"predictionId": m.prediction_id, "createdAt": iso(m.created_at),
+             "risk": m.risk_level, "probability": round(m.probability * 100),
+             "message": m.message, "steps": _steps(m.steps), "source": m.source,
+             "legacy": m.prediction_id is None, "active": m is active}
+            for m in ([active] if active is not None else []) + archived]
+
+
+def prediction_view(pred):
+    if pred is None:
+        return {"id": None, "readingId": None, "createdAt": None, "date": None,
+                "risk": "No prediction yet", "confidence": None, "model": "KNN", "horizon": None}
+    risk = pred.risk_level
+    return {"id": pred.prediction_id, "readingId": pred.reading_id, "createdAt": iso(pred.created_at),
+            "date": pred.predicted_failure_date.isoformat() if pred.predicted_failure_date else None,
+            "risk": risk if risk.lower().endswith("risk") else f"{risk} risk",
+            "confidence": round(pred.confidence_level * 100), "model": "KNN", "horizon": None}
+
+
+def eligible(drive, pred, reading, newest):
+    return (drive.deployment_status != "retired" and pred is not None
+            and normalise_risk(pred.risk_level) is not None
+            and math.isfinite(pred.confidence_level) and 0 <= pred.confidence_level <= 1
+            and (pred.reading_id is None or (reading is not None and newest is not None
+                 and reading.reading_id == newest.reading_id)))
+
+
 def current(db: Session, drive: models.HardDrive) -> dict | None:
-    pred, _ = latest(db, drive)
+    pred, newest = latest(db, drive)
     risk = normalise_risk(pred.risk_level) if pred else None
     if risk is None or drive.deployment_status == "retired":
         return None
     reading = _assessed_reading(db, drive, pred)
+    if not eligible(drive, pred, reading, newest):
+        return None  # last prediction remains visible in history; never recommend stale actions
     probability = pred.confidence_level
-    context = assessment_context(db, reading) if reading is not None else None
+    context = assessment_context(db, reading) if reading is not None else {}
     stored = db.get(models.AlertMessage, drive.drive_id)
     if stored is not None and stored.prediction_id == pred.prediction_id:
-        row = {"message": stored.message, "steps": json.loads(stored.steps),
-               "source": stored.source, "createdAt": stored.created_at.strftime("%Y-%m-%dT%H:%M:%SZ")}
+        row = {"message": stored.message, "steps": _steps(stored.steps),
+               "source": stored.source, "createdAt": iso(stored.created_at)}
         saved = True
     else:
+        # Keep legacy rows available in assessmentHistory, but do not attach them to an invented reading.
         row = fallback_alert(drive.drive_id, probability, risk, anomalies(reading), context)
         saved = False
     row.update(risk=risk, probability=probability, predictionId=pred.prediction_id,
                readingId=reading.reading_id if reading is not None else None)
-    return _view(drive, row, reading, saved, pred.predicted_failure_date)
+    view = _view(drive, row, reading, saved, pred.predicted_failure_date)
+    details = alert_logic.collect_evidence(anomalies(reading), context.get("current_reading"), context.get("previous_reading"))
+    view["evidence"] = [{"label": item["label"].capitalize(),
+                         "value": f'{item["value"]}°C' if item["unit"] == "C" else str(item["value"]),
+                         "level": "danger" if item["metric"] == "reallocated_sectors" else "warning"}
+                        for item in details if item["value"] is not None]
+    view.update(evidenceDetails=details,
+                previousReadingId=(context.get("previous_reading") or {}).get("reading_id"),
+                trend=alert_logic.trend_from(context.get("risk_history", []), risk),
+                riskHistory=context.get("risk_history", []),
+                assessmentBasis=alert_logic.assessment_basis(anomalies(reading), context.get("current_reading")),
+                canRegenerate=True,
+                assessmentStatus=("ready" if saved and row["source"] == "llm" else
+                                  "fallback" if saved else "legacy" if reading is None else "pending"))
+    return view
 
 
 def generate(db: Session, drive: models.HardDrive, risk: str | None = None,
-             probability: float | None = None) -> dict | None:
-    # Only the persisted ML result is authoritative. Legacy client fields are
-    # consistency checks, not overrides. A newer reading must be assessed first.
+             probability: float | None = None, *, expected_prediction_id: int | None = None,
+             automatic: bool = False, retry_seconds: int = 120) -> dict | None:
+    """Write only an authoritative, current prediction; never insert ML predictions here."""
     pred, newest = latest(db, drive)
-    stored_risk = normalise_risk(pred.risk_level) if pred else None
-    if stored_risk is None or drive.deployment_status == "retired":
+    reading = _assessed_reading(db, drive, pred)
+    if not eligible(drive, pred, reading, newest):
+        return None
+    stored_risk = normalise_risk(pred.risk_level)
+    if expected_prediction_id is not None and pred.prediction_id != expected_prediction_id:
         return None
     if risk is not None and normalise_risk(risk) != stored_risk:
         return None
     score = pred.confidence_level
     if probability is not None and not math.isclose(probability, score, abs_tol=1e-8):
         return None
-    reading = _assessed_reading(db, drive, pred)
-    if pred.reading_id is not None and (reading is None or newest is None or reading.reading_id != newest.reading_id):
-        return None
+    drive_id, prediction_id = drive.drive_id, pred.prediction_id
+    newest_id = newest.reading_id if newest else None
     context = assessment_context(db, reading) if reading is not None else None
     issues = anomalies(reading)
-    written = call_service(drive.drive_id, score, stored_risk, issues, context=context) or fallback_alert(
-        drive.drive_id, score, stored_risk, issues, context)
-    # Serialize with the worker, then ensure inference did not become stale.
-    locked = db.query(models.HardDrive).filter_by(drive_id=drive.drive_id).populate_existing().with_for_update().first()
+    # Release the initial read transaction before network I/O. Lock/recheck before saving.
+    db.rollback()
+    written = call_service(drive_id, score, stored_risk, issues, context=context)
+    if written is None:
+        written = fallback_alert(drive_id, score, stored_risk, issues, context)
+    locked = db.query(models.HardDrive).filter_by(drive_id=drive_id).populate_existing().with_for_update().first()
     if locked is None or locked.deployment_status == "retired":
         return None
     current_pred, current_reading = latest(db, locked)
-    if current_pred is None or current_pred.prediction_id != pred.prediction_id:
+    if current_pred is None or current_pred.prediction_id != prediction_id:
         return None
-    if (current_reading.reading_id if current_reading else None) != (newest.reading_id if newest else None):
+    if (current_reading.reading_id if current_reading else None) != newest_id:
         return None
     now = datetime.now(timezone.utc).replace(tzinfo=None)
-    row = db.get(models.AlertMessage, drive.drive_id)
+    row = db.get(models.AlertMessage, drive_id, populate_existing=True)
+    if row is not None and row.prediction_id == prediction_id:
+        # A simultaneous successful regeneration wins over a failed/automatic retry.
+        if row.source == "llm" and (automatic or written["source"] != "llm"):
+            return current(db, locked)
+        if automatic and (now - row.created_at.replace(tzinfo=None)).total_seconds() < retry_seconds:
+            return current(db, locked)
+    encoded_steps = json.dumps(written["steps"])
     if row is None:
-        row = models.AlertMessage(drive_id=drive.drive_id)
+        row = models.AlertMessage(drive_id=drive_id)
         db.add(row)
-    row.prediction_id = pred.prediction_id
+    elif (row.prediction_id, row.message, row.steps, row.source) != (prediction_id, written["message"], encoded_steps, written["source"]):
+        archive_message(db, row)
+    row.prediction_id = prediction_id
     row.risk_level = stored_risk
     row.probability = score
     row.message = written["message"]
-    row.steps = json.dumps(written["steps"])
+    row.steps = encoded_steps
     row.source = written["source"]
-    row.created_at = now
+    row.created_at = now  # durable last attempt timestamp for template retry
     db.commit()
-    return current(db, drive)
+    return current(db, locked)
