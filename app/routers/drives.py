@@ -563,8 +563,8 @@ def write_alert(
         raise HTTPException(
             status_code=422,
             detail=(
-                "This drive is not at Medium or High risk, "
-                "so no alert is needed."
+                "No matching current stored Medium or High risk assessment; "
+                "refresh after automatic assessment completes."
             )
         )
 
