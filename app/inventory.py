@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from fastapi import HTTPException
 from sqlalchemy import func
 
-from . import models
+from . import models, assistant
 from .utils import is_open
 
 
@@ -70,6 +70,7 @@ def retire_and_install(db, old_serial, new_serial, when, reason, user_id, propos
             alert.outcome = "Resolved"
     message = db.get(models.AlertMessage, old.drive_id)
     if message is not None:
+        assistant.archive_message(db, message)
         db.delete(message)
     pending = db.query(models.ProposedAction).filter_by(drive_id=old.drive_id, status="pending")
     if proposal_id is not None:
