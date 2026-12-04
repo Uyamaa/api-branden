@@ -63,6 +63,7 @@ def pending_readings():
             d.drive_id == latest.c.drive_id
         )
         .where(latest.c.rank == 1)
+        .where(d.deployment_status != "retired")
         .where(
             ~select(p.prediction_id)
             .where(
@@ -246,6 +247,7 @@ def assess_reading(drive_id, reading_id):
         # Identify abnormal SMART attributes.
 
         issues = assistant.anomalies(reading)
+        context = assistant.assessment_context(db, reading)
 
 
     # STEP 2:
@@ -277,7 +279,8 @@ def assess_reading(drive_id, reading_id):
             drive_id,
             probability,
             risk,
-            issues
+            issues,
+            context=context,
         )
 
         # Fall back to a template when
@@ -291,33 +294,7 @@ def assess_reading(drive_id, reading_id):
                 drive_id
             )
 
-            written = {
-
-                "message": (
-
-                    assistant.template_message(
-                        drive_id,
-                        probability,
-                        issues
-                    )
-
-                    if issues
-
-                    else (
-
-                        f"Drive {drive_id} has a "
-                        f"model-estimated failure "
-                        f"probability of {probability:.0%}."
-
-                    )
-
-                ),
-
-                "steps": assistant.STEPS[risk],
-
-                "source": "template",
-
-            }
+            written = assistant.fallback_alert(drive_id, probability, risk, issues, context)
 
 
     # STEP 4:
@@ -339,7 +316,7 @@ def assess_reading(drive_id, reading_id):
             .first()
         )
 
-        if drive is None:
+        if drive is None or drive.deployment_status == "retired":
 
             return False
 
@@ -489,6 +466,8 @@ def assess_reading(drive_id, reading_id):
                 )
 
                 db.add(message)
+
+            message.prediction_id = pred.prediction_id
 
             message.risk_level = risk
 

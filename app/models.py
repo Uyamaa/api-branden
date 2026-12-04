@@ -311,6 +311,7 @@ class AlertMessage(Base):
         primary_key=True
     )
 
+    prediction_id = Column(Integer, ForeignKey("prediction.prediction_id", ondelete="SET NULL"), nullable=True)
     risk_level = Column(String(20), nullable=False)
     probability = Column(Float, nullable=False)
     message = Column(Text, nullable=False)
