@@ -1,7 +1,7 @@
 
 from datetime import datetime
 
-from app import assistant, models, predictor
+from app import assistant, models, predictor, ai_worker
 from app.database import SessionLocal
 
 
@@ -47,6 +47,7 @@ def test_prediction_worker(client, monkeypatch):
     ) is False
 
     assert predictor.pending_readings() == []
+    ai_worker.run_cycle()
 
     with SessionLocal() as db:
 
