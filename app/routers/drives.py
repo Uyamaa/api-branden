@@ -385,43 +385,12 @@ def drive_detail(
         .all()
     )
 
-    # Format the prediction.
-
-    if pred is None:
-
-        prediction = {
-            "date": None,
-            "risk": "No prediction yet",
-            "confidence": None,
-            "model": "KNN",
-            "horizon": None
-        }
-
-    else:
-
-        risk = pred.risk_level
-
-        prediction = {
-            "date": (
-                pred.predicted_failure_date.isoformat()
-                if pred.predicted_failure_date is not None
-                else None
-            ),
-
-            "risk": (
-                risk
-                if risk.lower().endswith("risk")
-                else f"{risk} risk"
-            ),
-
-            "confidence": round(
-                (pred.confidence_level or 0) * 100
-            ),
-
-            "model": "KNN",
-
-            "horizon": None,
-        }
+    prediction = assistant.prediction_view(pred)
+    history = (db.query(models.Prediction).filter_by(drive_id=drive.drive_id)
+               .order_by(models.Prediction.prediction_id.desc()).limit(100).all())
+    pending = reading is not None and (pred is None or pred.reading_id != reading.reading_id)
+    assessment_status = ("retired" if drive.deployment_status == "retired" else
+                         "awaiting_prediction" if pending else "no_reading" if pred is None else "assessed")
 
     return {
 
@@ -442,6 +411,10 @@ def drive_detail(
         },
 
         "prediction": prediction,
+        "predictionHistory": [assistant.prediction_view(p) for p in history],
+        "assessmentHistory": assistant.assessment_history(db, drive),
+        "assessmentStatus": assessment_status,
+        "latestReadingId": reading.reading_id if reading is not None else None,
 
         # Retired drives should not display active
         # AI maintenance recommendations.
@@ -555,7 +528,8 @@ def write_alert(
         db,
         drive,
         body.riskLevel,
-        body.failureProbability
+        body.failureProbability,
+        expected_prediction_id=body.predictionId,
     )
 
     if result is None:
