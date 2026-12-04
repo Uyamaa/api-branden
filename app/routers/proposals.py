@@ -37,8 +37,8 @@ def _rule_actions(probability: float) -> list[dict]:
     return [
         {"kind": "log_maintenance", "payload": {"type": BACKUP_TYPE},
          "rationale": "Back up the drive's data before any other work on it."},
-        {"kind": "record_replacement", "payload": {"reason": f"Predicted failure ({round(probability * 100)}%)"},
-         "rationale": "The drive is expected to fail. Replace it once the backup is safe."},
+        {"kind": "record_replacement", "payload": {"reason": f"High model risk ({round(probability * 100)}%)"},
+         "rationale": "Review compatibility and diagnostics; record a replacement only after the physical swap is complete."},
     ]
 
 

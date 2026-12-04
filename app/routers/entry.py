@@ -63,9 +63,11 @@ def create_drive(body: DriveIn, db: Session = Depends(get_db)):
 @router.post("/drives/{serial}/readings", status_code=201, dependencies=[Depends(require_permission("write"))])
 def create_reading(serial: str, body: ReadingIn, db: Session = Depends(get_db)):
     """Record a SMART reading for a drive. The drive page always shows the newest one."""
-    drive = db.query(models.HardDrive).filter(models.HardDrive.serial_number == serial).first()
+    drive = db.query(models.HardDrive).filter(models.HardDrive.serial_number == serial).with_for_update().first()
     if drive is None:
         raise HTTPException(status_code=404, detail=f"Drive {serial} not found")
+    if drive.deployment_status == "retired":
+        raise HTTPException(409, "Retired drives cannot receive new SMART readings")
     reading = models.SmartReading(
         drive_id=drive.drive_id, temperature=body.temperature, power_on_hours=body.powerOnHours,
         reallocated_sectors=body.reallocatedSectors, spin_retry_count=body.spinRetryCount,
@@ -115,6 +117,7 @@ def delete_drive(serial: str, db: Session = Depends(get_db)):
     did = drive.drive_id
     pred_ids = [p for (p,) in db.query(models.Prediction.prediction_id).filter(models.Prediction.drive_id == did)]
 
+    db.query(models.AlertMessageArchive).filter(models.AlertMessageArchive.drive_id == did).delete(synchronize_session=False)
     db.query(models.AlertMessage).filter(models.AlertMessage.drive_id == did).delete(synchronize_session=False)
     db.query(models.Alert).filter(models.Alert.drive_id == did).delete(synchronize_session=False)
     db.query(models.SmartReading).filter(models.SmartReading.drive_id == did).delete(synchronize_session=False)

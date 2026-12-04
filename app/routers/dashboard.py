@@ -53,7 +53,7 @@ def attention(db: Session, scope: str) -> list[dict]:
     query = (
         db.query(models.HardDrive, models.DataCenter.name, st)
         .join(models.DataCenter, models.DataCenter.data_center_id == models.HardDrive.data_center_id)
-        .filter(st.in_(("critical", "warning")))
+        .filter(st.in_(("critical", "warning")), models.HardDrive.deployment_status != "retired")
     )
     if scope != "all":
         query = query.filter(models.DataCenter.name == scope)
