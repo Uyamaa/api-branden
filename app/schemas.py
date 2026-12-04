@@ -95,23 +95,23 @@ class DriveIn(BaseModel):
 
 class ReadingIn(BaseModel):
 
-    temperature: float
+    temperature: float = Field(ge=-40, le=150, allow_inf_nan=False)
 
-    powerOnHours: int = Field(ge=0)
+    powerOnHours: int = Field(ge=0, le=2147483647)
 
-    reallocatedSectors: int = Field(0, ge=0)
+    reallocatedSectors: int = Field(0, ge=0, le=2147483647)
 
-    spinRetryCount: int = Field(0, ge=0)
+    spinRetryCount: int = Field(0, ge=0, le=2147483647)
 
-    endToEndError: int = Field(0, ge=0)
+    endToEndError: int = Field(0, ge=0, le=2147483647)
 
-    reportedUncorrectable: int = Field(0, ge=0)
+    reportedUncorrectable: int = Field(0, ge=0, le=2147483647)
 
-    commandTimeout: int = Field(0, ge=0)
+    commandTimeout: int = Field(0, ge=0, le=2147483647)
 
-    currentPendingSector: int = Field(0, ge=0)
+    currentPendingSector: int = Field(0, ge=0, le=2147483647)
 
-    offlineUncorrectable: int = Field(0, ge=0)
+    offlineUncorrectable: int = Field(0, ge=0, le=2147483647)
 
 
 class DriveUpdate(BaseModel):
@@ -134,6 +134,8 @@ class DriveUpdate(BaseModel):
 
 
 class AssistantIn(BaseModel):
+
+    predictionId: int | None = Field(default=None, gt=0)
 
     riskLevel: str | None = None
 
