@@ -5,6 +5,7 @@ reading. Older records without timestamps or linked predictions are excluded
 rather than assigned an invented chronology.
 """
 from datetime import timezone
+from math import isfinite
 from . import models
 from .alert_logic import RISK_LEVELS
 
@@ -15,13 +16,22 @@ SMART_FIELDS = (
 )
 
 
+def safe_value(name, value):
+    """Invalid legacy observations are missing evidence, never zero or invented values."""
+    if value is None or type(value) not in (int, float) or not isfinite(value):
+        return None
+    if name == "temperature":
+        return value if -40 <= value <= 150 else None
+    return int(value) if 0 <= value <= 2**63 - 1 and int(value) == value else None
+
+
 def snapshot(reading):
     timestamp = reading.collected_at
     if timestamp is not None:
         timestamp = (timestamp.replace(tzinfo=timezone.utc) if timestamp.tzinfo is None
                      else timestamp.astimezone(timezone.utc)).isoformat()
     return {"drive_id": reading.drive_id, "reading_id": reading.reading_id,
-            "collected_at": timestamp, **{name: getattr(reading, name) for name in SMART_FIELDS}}
+            "collected_at": timestamp, **{name: safe_value(name, getattr(reading, name)) for name in SMART_FIELDS}}
 
 
 def assessment_context(db, reading):
