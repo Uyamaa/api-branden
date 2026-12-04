@@ -77,8 +77,10 @@ jobs:
 
           docker compose push api-branden ingest-consumer
 
+          docker compose run --rm --no-deps api-branden python -m app.ai_migrate
+
           docker compose up -d --no-build
 
           docker compose ps
 
-          docker compose logs --tail 30 prediction-worker
+          docker compose logs --tail 30 prediction-worker ai-worker
