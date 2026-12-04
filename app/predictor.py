@@ -1,7 +1,6 @@
 
 """Automatically assess SMART readings for registered drives."""
 
-import json
 import logging
 import math
 import os
@@ -183,8 +182,7 @@ def assess_reading(drive_id, reading_id):
     """
     Generate and persist a prediction.
 
-    Medium and High risk predictions automatically
-    generate AI alerts.
+    Medium and High risk predictions create a risk alert; the AI worker writes the explanation.
 
     Low risk predictions resolve previous
     automatically generated warnings.
@@ -244,58 +242,9 @@ def assess_reading(drive_id, reading_id):
 
             return False
 
-        # Identify abnormal SMART attributes.
-
-        issues = assistant.anomalies(reading)
-        context = assistant.assessment_context(db, reading)
-
-
-    # STEP 2:
-    # Request an ML prediction.
-
-    probability, risk = request_prediction(
-        drive_id,
-        reading_id
-    )
-
-    log.info(
-        "ML assessment: drive=%s reading=%s "
-        "probability=%.2f risk=%s",
-        drive_id,
-        reading_id,
-        probability,
-        risk
-    )
-
-    written = None
-
-
-    # STEP 3:
-    # Generate an AI alert when necessary.
-
-    if risk in {"Medium", "High"}:
-
-        written = assistant.call_service(
-            drive_id,
-            probability,
-            risk,
-            issues,
-            context=context,
-        )
-
-        # Fall back to a template when
-        # the AI service is unavailable.
-
-        if written is None:
-
-            log.warning(
-                "AI service unavailable for drive %s; "
-                "using template alert",
-                drive_id
-            )
-
-            written = assistant.fallback_alert(drive_id, probability, risk, issues, context)
-
+    # ML inference is independent of the language model.
+    probability, risk = request_prediction(drive_id, reading_id)
+    log.info("ML assessment: drive=%s reading=%s probability=%.2f risk=%s", drive_id, reading_id, probability, risk)
 
     # STEP 4:
     # Save the prediction and associated alert.
@@ -452,81 +401,17 @@ def assess_reading(drive_id, reading_id):
         )
 
 
-        # STEP 7:
-        # Store a new alert for Medium or High risk.
-
-        if written is not None:
-
-            if message is None:
-
-                message = models.AlertMessage(
-
-                    drive_id=drive_id
-
-                )
-
-                db.add(message)
-
-            message.prediction_id = pred.prediction_id
-
-            message.risk_level = risk
-
-            message.probability = probability
-
-            message.message = written["message"]
-
-            message.steps = json.dumps(
-                written["steps"]
-            )
-
-            message.source = written["source"]
-
-            message.created_at = now.replace(
-                tzinfo=None
-            )
-
-
-            # Create a permanent alert history record.
-
-            db.add(
-
-                models.Alert(
-
-                    drive_id=drive_id,
-
-                    prediction_id=pred.prediction_id,
-
-                    data_center_id=drive.data_center_id,
-
-                    alert_date=now.date(),
-
-                    alert_type=ALERT_TYPE,
-
-                    severity=(
-
-                        "Critical"
-
-                        if risk == "High"
-
-                        else "Warning"
-
-                    ),
-
-                    outcome="Open",
-
-                )
-
-            )
-
-
-        # STEP 8:
-        # Remove outdated active warnings
-        # when the latest prediction is Low risk.
-
-        elif message is not None:
-
+        # Archive prior active text; never relabel it as a new prediction.
+        if message is not None:
+            assistant.archive_message(db, message)
             db.delete(message)
-
+        # Persist the risk alert immediately, even when AI is offline.
+        if risk in {"Medium", "High"}:
+            db.add(models.Alert(drive_id=drive_id, prediction_id=pred.prediction_id,
+                                data_center_id=drive.data_center_id, alert_date=now.date(),
+                                alert_type=ALERT_TYPE, severity="Critical" if risk == "High" else "Warning",
+                                outcome="Open"))
+        # The independent AI worker will reconcile the new prediction.
 
         # STEP 9:
         # Commit all changes together.
@@ -537,7 +422,7 @@ def assess_reading(drive_id, reading_id):
     log.info(
 
         "Assessment saved: drive=%s reading=%s "
-        "probability=%s risk=%s source=%s",
+        "probability=%s risk=%s; AI handled independently",
 
         drive_id,
 
@@ -545,9 +430,7 @@ def assess_reading(drive_id, reading_id):
 
         probability,
 
-        risk,
-
-        written["source"] if written else "none"
+        risk
 
     )
 
