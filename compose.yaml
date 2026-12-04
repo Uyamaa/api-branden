@@ -63,6 +63,28 @@ services:
     restart: unless-stopped
 
 
+  ai-worker:
+    image: ghcr.io/uyamaa/api-branden:latest
+    container_name: uyamaa-ai-worker
+    command: ["python", "-m", "app.ai_worker"]
+    depends_on:
+      api-branden:
+        condition: service_started
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      ALERT_SERVICE_URL: http://api-kagiso-container:8000
+      ALERT_SERVICE_KEY: ${ALERT_SERVICE_KEY:-}
+      AI_WORKER_INTERVAL: "15"
+      AI_RETRY_SECONDS: "120"
+      AI_BATCH_SIZE: "20"
+      PREDICTION_SERIAL: ""
+    extra_hosts:
+      - "db:host-gateway"
+    networks:
+      - default
+      - shared
+    restart: unless-stopped
+
   kafka:
     image: apache/kafka:3.9.0
 
