@@ -3,7 +3,8 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from . import cache, migrate, models 
+from . import cache, migrate, models
+from .ai_migrate import ensure_ai_schema 
 from .database import engine
 from .deps import require_auth
 from .routers import admin, alerts, auth, dashboard, drives, entry, ingest, maintenance, proposals, replacements, reports, users
@@ -21,6 +22,7 @@ async def lifespan(_app):
             table.create(bind=engine, checkfirst=True)
     except Exception as exc:  # database not reachable yet: the first request will say so
         print(f"could not check the service's own tables: {exc}")
+    ensure_ai_schema(engine)  # fail startup if required schema cannot be prepared
     yield
 
 
